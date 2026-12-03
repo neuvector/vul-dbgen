@@ -5,6 +5,8 @@ import (
 	"io/ioutil"
 	"net/http"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -18,24 +20,37 @@ const (
 
 // FetchUpdate gets vulnerability updates from the Nginx OVAL definitions.
 func nginxUpdate() error {
+	vulnerabilities, err := FetchNginxVulnerabilities()
+	if err != nil {
+		return err
+	}
+	for _, vulnerability := range vulnerabilities {
+		addAppVulMap(vulnerability)
+	}
+	log.WithFields(log.Fields{"cve": len(vulnerabilities)}).Info("Nginx update")
+	return nil
+}
+
+// FetchNginxVulnerabilities downloads and parses the Nginx security advisories.
+func FetchNginxVulnerabilities() ([]*common.AppModuleVul, error) {
 	log.Info("fetching Nginx vulnerabilities")
 
 	r, err := http.Get(nginxuri)
 	if err != nil {
 		log.Debugf("could not download Nginx's update list: %s", err.Error())
-		return err
+		return nil, err
 	}
 	defer r.Body.Close()
 
 	body, err := ioutil.ReadAll(r.Body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	return parseNginxVulnerabilities(string(body))
 }
 
-func parseNginxVulnerabilities(body string) error {
+func parseNginxVulnerabilities(body string) ([]*common.AppModuleVul, error) {
 	cveNameRegexp := regexp.MustCompile(`">([A-Z0-9\-]+)</a><br>`)
 	affectedVerRegexp := regexp.MustCompile(`<br>Vulnerable: ([0-9a-zA-Z\s\/\.\-,]*)`)
 	fixedVerRegexp := regexp.MustCompile(`<br>Not vulnerable: ([0-9a-zA-Z\.\+\-,\s]*)<br>`)
@@ -43,7 +58,7 @@ func parseNginxVulnerabilities(body string) error {
 	severityRegexp := regexp.MustCompile(`<br>Severity: <?b?>?(high|major|medium|low)<?/?b?>?<br>`)
 	linkRegexp := regexp.MustCompile(`<a href="([^"]*)">Advisory`)
 
-	var cveCount int
+	vulnerabilities := make([]*common.AppModuleVul, 0)
 	for _, cve := range strings.Split(body, "</p></li>") {
 		match := descriptionRegexp.FindAllStringSubmatch(cve, -1)
 		if len(match) == 0 {
@@ -81,7 +96,7 @@ func parseNginxVulnerabilities(body string) error {
 			ModuleName:  "nginx",
 			Description: description,
 			Severity:    common.Unknown,
-			AffectedVer: getAffectedVersion(affectedVer),
+			AffectedVer: getAffectedVersion(affectedVer, fixedVer),
 			FixedVer:    getFixedVersion(fixedVer),
 			CVEs:        []string{name},
 		}
@@ -95,15 +110,13 @@ func parseNginxVulnerabilities(body string) error {
 			modVul.Link = match[0][1]
 		}
 
-		addAppVulMap(&modVul)
-		cveCount++
+		vulnerabilities = append(vulnerabilities, &modVul)
 	}
-	if cveCount == 0 {
+	if len(vulnerabilities) == 0 {
 		log.Error("Nginx update CVE FAIL")
-		return fmt.Errorf("Nginx update CVE FAIL")
+		return nil, fmt.Errorf("Nginx update CVE FAIL")
 	}
-	log.WithFields(log.Fields{"cve": cveCount}).Info("Nginx update")
-	return nil
+	return vulnerabilities, nil
 }
 
 // 0.6.18-1.9.9
@@ -111,38 +124,133 @@ func parseNginxVulnerabilities(body string) error {
 var versionAffectedRegexp1 = regexp.MustCompile(`([0-9\.]+)\-([0-9\.]+)`)
 var versionAffectedRegexp2 = regexp.MustCompile(`([0-9\.]+)`)
 
-func getAffectedVersion(str string) []common.AppModuleVersion {
-	modVerArr := make([]common.AppModuleVersion, 0)
-	var mv common.AppModuleVersion
-	if strings.Contains(str, "all") {
-		mv = common.AppModuleVersion{OpCode: "", Version: "All"}
-		modVerArr = append(modVerArr, mv)
-		return modVerArr
+func getAffectedVersion(affected, fixed string) []common.AppModuleVersion {
+	if strings.Contains(affected, "all") {
+		return []common.AppModuleVersion{{OpCode: "", Version: "All"}}
 	}
-	match := versionAffectedRegexp1.FindAllStringSubmatch(str, -1)
-	for i, s := range match {
-		if len(s) == 3 {
-			if i > 0 {
-				mv = common.AppModuleVersion{OpCode: "orgteq", Version: s[1]}
-			} else {
-				mv = common.AppModuleVersion{OpCode: "gteq", Version: s[1]}
-			}
-			modVerArr = append(modVerArr, mv)
-			mv = common.AppModuleVersion{OpCode: "lteq", Version: s[2]}
-			modVerArr = append(modVerArr, mv)
+
+	matches := versionAffectedRegexp1.FindAllStringSubmatch(affected, -1)
+	if len(matches) == 1 {
+		if versions := splitNginxBranches(matches[0][1], matches[0][2], fixed); len(versions) > 0 {
+			return versions
 		}
 	}
+
+	modVerArr := make([]common.AppModuleVersion, 0)
+	for i, s := range matches {
+		if len(s) != 3 {
+			continue
+		}
+		if i > 0 {
+			modVerArr = append(modVerArr, common.AppModuleVersion{OpCode: "orgteq", Version: s[1]})
+		} else {
+			modVerArr = append(modVerArr, common.AppModuleVersion{OpCode: "gteq", Version: s[1]})
+		}
+		modVerArr = append(modVerArr, common.AppModuleVersion{OpCode: "lteq", Version: s[2]})
+	}
 	if len(modVerArr) == 0 {
-		match := versionAffectedRegexp2.FindAllStringSubmatch(str, -1)
-		for _, s := range match {
+		for _, s := range versionAffectedRegexp2.FindAllStringSubmatch(affected, -1) {
 			if len(s) == 2 {
-				mv = common.AppModuleVersion{OpCode: "", Version: s[1]}
-				modVerArr = append(modVerArr, mv)
+				modVerArr = append(modVerArr, common.AppModuleVersion{OpCode: "", Version: s[1]})
 			}
 		}
 	}
 	return modVerArr
+}
 
+type nginxVersion struct {
+	major int
+	minor int
+	patch int
+	value string
+}
+
+func splitNginxBranches(first, last, fixed string) []common.AppModuleVersion {
+	start, ok := parseNginxVersion(first)
+	if !ok {
+		return nil
+	}
+	end, ok := parseNginxVersion(last)
+	if !ok {
+		return nil
+	}
+
+	branches := make(map[[2]int]nginxVersion)
+	for _, match := range versionFixedRegexp.FindAllStringSubmatch(fixed, -1) {
+		if len(match) != 2 {
+			continue
+		}
+		version, ok := parseNginxVersion(strings.TrimSuffix(match[1], "+"))
+		if !ok || compareNginxBranches(version, start) < 0 || compareNginxBranches(version, end) > 0 {
+			continue
+		}
+		branch := [2]int{version.major, version.minor}
+		if current, ok := branches[branch]; !ok || version.patch < current.patch {
+			branches[branch] = version
+		}
+	}
+	if len(branches) < 2 {
+		return nil
+	}
+
+	versions := make([]nginxVersion, 0, len(branches))
+	for _, version := range branches {
+		versions = append(versions, version)
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return compareNginxVersions(versions[i], versions[j]) < 0
+	})
+
+	affected := make([]common.AppModuleVersion, 0, len(versions)*2)
+	for i, version := range versions {
+		lower := first
+		opcode := "gteq"
+		if i > 0 {
+			lower = strconv.Itoa(version.major) + "." + strconv.Itoa(version.minor) + ".0"
+			opcode = "orgteq"
+		}
+		affected = append(affected, common.AppModuleVersion{OpCode: opcode, Version: lower})
+		if i == len(versions)-1 {
+			affected = append(affected, common.AppModuleVersion{OpCode: "lteq", Version: last})
+		} else {
+			affected = append(affected, common.AppModuleVersion{OpCode: "lt", Version: version.value})
+		}
+	}
+	return affected
+}
+
+func parseNginxVersion(value string) (nginxVersion, bool) {
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		return nginxVersion{}, false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return nginxVersion{}, false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return nginxVersion{}, false
+	}
+	patch, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return nginxVersion{}, false
+	}
+	return nginxVersion{major: major, minor: minor, patch: patch, value: value}, true
+}
+
+func compareNginxVersions(left, right nginxVersion) int {
+	if branchCompare := compareNginxBranches(left, right); branchCompare != 0 {
+		return branchCompare
+	}
+	return left.patch - right.patch
+}
+
+func compareNginxBranches(left, right nginxVersion) int {
+	if left.major != right.major {
+		return left.major - right.major
+	}
+	return left.minor - right.minor
 }
 
 var versionFixedRegexp = regexp.MustCompile(`([0-9\.\+]+)`)
