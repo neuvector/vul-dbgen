@@ -1,4 +1,4 @@
-package hummingbird
+package redhat_csaf
 
 import (
 	"strconv"

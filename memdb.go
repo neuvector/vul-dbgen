@@ -146,7 +146,7 @@ const (
 	dbRocky
 	dbWolfi
 	dbChainguard
-	dbHummingbird
+	dbRedhatCSAF
 	dbMax
 )
 
@@ -186,7 +186,7 @@ func (db *memDB) UpdateDb(version string) bool {
 	dbs.buffers[dbRocky] = dbBuffer{namespace: "rocky", indexFile: "rocky_index.tb", fullFile: "rocky_full.tb"}
 	dbs.buffers[dbWolfi] = dbBuffer{namespace: "wolfi", indexFile: "wolfi_index.tb", fullFile: "wolfi_full.tb"}
 	dbs.buffers[dbChainguard] = dbBuffer{namespace: "chainguard", indexFile: "chainguard_index.tb", fullFile: "chainguard_full.tb"}
-	dbs.buffers[dbHummingbird] = dbBuffer{namespace: "hummingbird", indexFile: "hummingbird_index.tb", fullFile: "hummingbird_full.tb"}
+	dbs.buffers[dbRedhatCSAF] = dbBuffer{namespace: "redhat_csaf", indexFile: "redhat_csaf_index.tb", fullFile: "redhat_csaf_full.tb"}
 
 	dbs.rawSHA = make([][sha256.Size]byte, len(db.rawFiles))
 

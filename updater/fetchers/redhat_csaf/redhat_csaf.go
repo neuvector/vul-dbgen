@@ -1,9 +1,9 @@
-// Package hummingbird parses Red Hat CSAF advisories for Red Hat Hardened
+// Package redhat_csaf parses Red Hat CSAF advisories for Red Hat Hardened
 // Images (Project Hummingbird). The feed is a directory of CSAF v2 JSON files
-// published by the release repo under vul-source/hummingbird/.
+// published by the release repo under vul-source/redhat_csaf/.
 //
 // Reference: https://security.access.redhat.com/data/csaf/v2/advisories/
-package hummingbird
+package redhat_csaf
 
 import (
 	"encoding/json"
@@ -23,35 +23,35 @@ import (
 )
 
 const (
-	namespace   = "hummingbird:rolling"
-	sourceDir   = "hummingbird"
+	namespace   = "redhat_csaf:rolling"
+	sourceDir   = "redhat_csaf"
 	platformCPE = "cpe:/a:redhat:hummingbird"
 	cveURL      = "https://access.redhat.com/security/cve/"
 )
 
-type HummingbirdFetcher struct{}
+type RedHatCSAFFetcher struct{}
 
 func init() {
-	updater.RegisterFetcher("hummingbird", &HummingbirdFetcher{})
+	updater.RegisterFetcher("redhat_csaf", &RedHatCSAFFetcher{})
 }
 
-func (f *HummingbirdFetcher) FetchUpdate() (resp updater.FetcherResponse, err error) {
-	log.WithField("package", "Hummingbird").Info("Start fetching vulnerabilities")
+func (f *RedHatCSAFFetcher) FetchUpdate() (resp updater.FetcherResponse, err error) {
+	log.WithField("package", "RedHatCSAF").Info("Start fetching vulnerabilities")
 
 	vulns, err := fetchFromDir(common.CVESourceRoot + sourceDir)
 	if err != nil {
 		return resp, err
 	}
 	if len(vulns) == 0 {
-		return resp, fmt.Errorf("no hummingbird vulnerabilities found in %s%s", common.CVESourceRoot, sourceDir)
+		return resp, fmt.Errorf("no redhat_csaf vulnerabilities found in %s%s", common.CVESourceRoot, sourceDir)
 	}
 	resp.Vulnerabilities = vulns
 
-	log.WithFields(log.Fields{"Vulnerabilities": len(resp.Vulnerabilities)}).Info("fetching hummingbird done")
+	log.WithFields(log.Fields{"Vulnerabilities": len(resp.Vulnerabilities)}).Info("fetching redhat_csaf done")
 	return resp, nil
 }
 
-func (f *HummingbirdFetcher) Clean() {}
+func (f *RedHatCSAFFetcher) Clean() {}
 
 type csafProduct struct {
 	ProductID string `json:"product_id"`
