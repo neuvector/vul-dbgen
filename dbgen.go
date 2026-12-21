@@ -19,6 +19,7 @@ import (
 	_ "github.com/vul-dbgen/updater/fetchers/apps"
 	_ "github.com/vul-dbgen/updater/fetchers/chainguard"
 	_ "github.com/vul-dbgen/updater/fetchers/debian"
+	_ "github.com/vul-dbgen/updater/fetchers/hummingbird"
 	_ "github.com/vul-dbgen/updater/fetchers/mariner"
 	_ "github.com/vul-dbgen/updater/fetchers/oracle"
 	_ "github.com/vul-dbgen/updater/fetchers/photon"
