@@ -3,6 +3,7 @@ package redhat_csaf
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -115,7 +116,8 @@ func TestParseAdvisoryKeepsHummingbirdBinaryRPMs(t *testing.T) {
 
 	v := vulns[0]
 	require.Equal(t, "CVE-2026-0001", v.Name)
-	require.Equal(t, namespace, v.Namespace)
+	require.Equal(t, hummingbirdNamespace, v.Namespace)
+	require.Nil(t, v.CPEs)
 	require.Equal(t, "https://access.redhat.com/security/cve/CVE-2026-0001", v.Link)
 	require.Equal(t, "A flaw was found in OpenSSL.", v.Description)
 	require.Equal(t, common.High, v.Severity)
@@ -127,7 +129,7 @@ func TestParseAdvisoryKeepsHummingbirdBinaryRPMs(t *testing.T) {
 
 	// src, oci and RHEL entries are dropped; the two arches collapse into one.
 	require.Len(t, v.FixedIn, 1)
-	require.Equal(t, namespace, v.FixedIn[0].Feature.Namespace)
+	require.Equal(t, hummingbirdNamespace, v.FixedIn[0].Feature.Namespace)
 	require.Equal(t, "openssl-libs", v.FixedIn[0].Feature.Name)
 	require.Equal(t, "1:3.5.1-2.hum1", v.FixedIn[0].Version.String())
 }
@@ -154,14 +156,14 @@ func TestParsePurlVersion(t *testing.T) {
 }
 
 func TestMergeKeepsEarliestFixPerPackage(t *testing.T) {
-	later := common.Vulnerability{Name: "CVE-2026-0001", Namespace: namespace, Severity: common.Medium,
+	later := common.Vulnerability{Name: "CVE-2026-0001", Namespace: hummingbirdNamespace, Severity: common.Medium,
 		FixedIn: []common.FeatureVersion{
-			{Feature: common.Feature{Namespace: namespace, Name: "openssl-libs"}, Version: common.NewVersionUnsafe("1:3.5.2-1.hum1")},
-			{Feature: common.Feature{Namespace: namespace, Name: "openssl"}, Version: common.NewVersionUnsafe("1:3.5.2-1.hum1")},
+			{Feature: common.Feature{Namespace: hummingbirdNamespace, Name: "openssl-libs"}, Version: common.NewVersionUnsafe("1:3.5.2-1.hum1")},
+			{Feature: common.Feature{Namespace: hummingbirdNamespace, Name: "openssl"}, Version: common.NewVersionUnsafe("1:3.5.2-1.hum1")},
 		}}
-	earlier := common.Vulnerability{Name: "CVE-2026-0001", Namespace: namespace, Severity: common.High,
+	earlier := common.Vulnerability{Name: "CVE-2026-0001", Namespace: hummingbirdNamespace, Severity: common.High,
 		FixedIn: []common.FeatureVersion{
-			{Feature: common.Feature{Namespace: namespace, Name: "openssl-libs"}, Version: common.NewVersionUnsafe("1:3.5.1-2.hum1")},
+			{Feature: common.Feature{Namespace: hummingbirdNamespace, Name: "openssl-libs"}, Version: common.NewVersionUnsafe("1:3.5.1-2.hum1")},
 		}}
 
 	merged := mergeVulnerabilities([]common.Vulnerability{later, earlier})
@@ -178,8 +180,8 @@ func TestMergeKeepsEarliestFixPerPackage(t *testing.T) {
 // Rebuilds insert ".N" before ".hum1"; RPM orders 1.1.hum1 after 1.hum1.
 func TestMergeUsesRPMOrdering(t *testing.T) {
 	fix := func(ver string) common.Vulnerability {
-		return common.Vulnerability{Name: "CVE-2025-55130", Namespace: namespace, FixedIn: []common.FeatureVersion{
-			{Feature: common.Feature{Namespace: namespace, Name: "nodejs25"}, Version: common.NewVersionUnsafe(ver)},
+		return common.Vulnerability{Name: "CVE-2025-55130", Namespace: hummingbirdNamespace, FixedIn: []common.FeatureVersion{
+			{Feature: common.Feature{Namespace: hummingbirdNamespace, Name: "nodejs25"}, Version: common.NewVersionUnsafe(ver)},
 		}}
 	}
 	for _, order := range [][]string{{"25.9.0-1.1.hum1", "25.9.0-1.hum1"}, {"25.9.0-1.hum1", "25.9.0-1.1.hum1"}} {
@@ -226,4 +228,153 @@ func TestFetchFromDir(t *testing.T) {
 
 	_, err = fetchFromDir(filepath.Join(dir, "missing"))
 	require.Error(t, err)
+}
+
+// rhel10Advisory follows the published RHEL 10 advisories: each stream is a
+// product with a minor-versioned CPE. It also lists a Hummingbird product for the
+// same CVE, a layered RHEL 10 product (NVIDIA) and RHEL 9, which must be dropped.
+const rhel10Advisory = `{
+  "document": {"tracking": {"current_release_date": "2026-12-20T00:00:00+00:00"}},
+  "product_tree": {
+    "branches": [{
+      "category": "vendor", "name": "Red Hat",
+      "branches": [
+        {"category": "product_family", "name": "Red Hat Enterprise Linux", "branches": [
+          {"category": "product_name", "name": "Red Hat Enterprise Linux AppStream (v. 10)", "product": {
+            "name": "x", "product_id": "AppStream-10.2.Z",
+            "product_identification_helper": {"cpe": "cpe:/o:redhat:enterprise_linux:10.2"}}},
+          {"category": "product_name", "name": "Red Hat Enterprise Linux BaseOS (v. 10)", "product": {
+            "name": "x", "product_id": "BaseOS-10.2.Z",
+            "product_identification_helper": {"cpe": "cpe:/o:redhat:enterprise_linux:10.2"}}},
+          {"category": "product_name", "name": "Red Hat Enterprise Linux BaseOS EUS (v. 10.0)", "product": {
+            "name": "x", "product_id": "BaseOS-10.0.0.Z.EUS",
+            "product_identification_helper": {"cpe": "cpe:/o:redhat:enterprise_linux_eus:10.0"}}},
+          {"category": "product_name", "name": "Red Hat Enterprise Linux for NVIDIA", "product": {
+            "name": "x", "product_id": "NVIDIA-10",
+            "product_identification_helper": {"cpe": "cpe:/a:redhat:enterprise_linux_nvidia:10::el10"}}},
+          {"category": "product_name", "name": "Red Hat Enterprise Linux AppStream (v. 9)", "product": {
+            "name": "x", "product_id": "AppStream-9.7.0.Z.MAIN",
+            "product_identification_helper": {"cpe": "cpe:/a:redhat:enterprise_linux:9::appstream"}}}
+        ]},
+        {"category": "product_family", "name": "Red Hat Hardened Images", "branches": [
+          {"category": "product_name", "name": "Red Hat Hardened Images", "product": {
+            "name": "x", "product_id": "Red Hat Hardened Images",
+            "product_identification_helper": {"cpe": "cpe:/a:redhat:hummingbird:1"}}}
+        ]},
+        {"category": "architecture", "name": "x86_64", "branches": [
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:8.12.1-4.el10_2.2.x86_64",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@8.12.1-4.el10_2.2?arch=x86_64"}}},
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:8.12.1-1.el10_0.9.x86_64",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@8.12.1-1.el10_0.9?arch=x86_64"}}},
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:8.12.1-4.el10_2.2.nv.x86_64",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@8.12.1-4.el10_2.2.nv?arch=x86_64"}}},
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:7.76.1-31.el9_7.1.x86_64",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@7.76.1-31.el9_7.1?arch=x86_64"}}},
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:8.17.0-2.hum1.x86_64",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@8.17.0-2.hum1?arch=x86_64"}}}
+        ]},
+        {"category": "architecture", "name": "src", "branches": [
+          {"category": "product_version", "name": "x", "product": {"name": "x", "product_id": "curl-0:8.12.1-4.el10_2.2.src",
+            "product_identification_helper": {"purl": "pkg:rpm/redhat/curl@8.12.1-4.el10_2.2?arch=src"}}}
+        ]}
+      ]
+    }],
+    "relationships": [
+      {"category": "default_component_of", "product_reference": "curl-0:8.12.1-4.el10_2.2.x86_64", "relates_to_product_reference": "AppStream-10.2.Z",
+       "full_product_name": {"name": "x", "product_id": "AppStream-10.2.Z:curl-0:8.12.1-4.el10_2.2.x86_64"}},
+      {"category": "default_component_of", "product_reference": "curl-0:8.12.1-4.el10_2.2.x86_64", "relates_to_product_reference": "BaseOS-10.2.Z",
+       "full_product_name": {"name": "x", "product_id": "BaseOS-10.2.Z:curl-0:8.12.1-4.el10_2.2.x86_64"}},
+      {"category": "default_component_of", "product_reference": "curl-0:8.12.1-4.el10_2.2.src", "relates_to_product_reference": "BaseOS-10.2.Z",
+       "full_product_name": {"name": "x", "product_id": "BaseOS-10.2.Z:curl-0:8.12.1-4.el10_2.2.src"}},
+      {"category": "default_component_of", "product_reference": "curl-0:8.12.1-1.el10_0.9.x86_64", "relates_to_product_reference": "BaseOS-10.0.0.Z.EUS",
+       "full_product_name": {"name": "x", "product_id": "BaseOS-10.0.0.Z.EUS:curl-0:8.12.1-1.el10_0.9.x86_64"}},
+      {"category": "default_component_of", "product_reference": "curl-0:8.12.1-4.el10_2.2.nv.x86_64", "relates_to_product_reference": "NVIDIA-10",
+       "full_product_name": {"name": "x", "product_id": "NVIDIA-10:curl-0:8.12.1-4.el10_2.2.nv.x86_64"}},
+      {"category": "default_component_of", "product_reference": "curl-0:7.76.1-31.el9_7.1.x86_64", "relates_to_product_reference": "AppStream-9.7.0.Z.MAIN",
+       "full_product_name": {"name": "x", "product_id": "AppStream-9.7.0.Z.MAIN:curl-0:7.76.1-31.el9_7.1.x86_64"}},
+      {"category": "default_component_of", "product_reference": "curl-0:8.17.0-2.hum1.x86_64", "relates_to_product_reference": "Red Hat Hardened Images",
+       "full_product_name": {"name": "x", "product_id": "Red Hat Hardened Images:curl-0:8.17.0-2.hum1.x86_64"}}
+    ]
+  },
+  "vulnerabilities": [{
+    "cve": "CVE-2026-0001",
+    "release_date": "2026-11-12T14:15:32+00:00",
+    "notes": [{"category": "description", "text": "A flaw was found in curl."}],
+    "product_status": {"fixed": [
+      "AppStream-10.2.Z:curl-0:8.12.1-4.el10_2.2.x86_64",
+      "BaseOS-10.2.Z:curl-0:8.12.1-4.el10_2.2.x86_64",
+      "BaseOS-10.2.Z:curl-0:8.12.1-4.el10_2.2.src",
+      "BaseOS-10.0.0.Z.EUS:curl-0:8.12.1-1.el10_0.9.x86_64",
+      "NVIDIA-10:curl-0:8.12.1-4.el10_2.2.nv.x86_64",
+      "AppStream-9.7.0.Z.MAIN:curl-0:7.76.1-31.el9_7.1.x86_64",
+      "Red Hat Hardened Images:curl-0:8.17.0-2.hum1.x86_64"
+    ]},
+    "threats": [{"category": "impact", "details": "Moderate"}]
+  }]
+}`
+
+func fixedVersions(v common.Vulnerability) map[string][]string {
+	out := map[string][]string{}
+	for _, f := range v.FixedIn {
+		out[f.Feature.Name] = append(out[f.Feature.Name], f.Version.String())
+	}
+	for _, vers := range out {
+		sort.Strings(vers)
+	}
+	return out
+}
+
+func TestParseAdvisorySplitsRHEL10AndHummingbird(t *testing.T) {
+	vulns, err := parseAdvisory([]byte(rhel10Advisory))
+	require.NoError(t, err)
+	require.Len(t, vulns, 2)
+	byNS := map[string]common.Vulnerability{}
+	for _, v := range vulns {
+		require.Equal(t, "CVE-2026-0001", v.Name)
+		require.Equal(t, "A flaw was found in curl.", v.Description)
+		require.Equal(t, common.Medium, v.Severity)
+		for _, f := range v.FixedIn {
+			require.Equal(t, v.Namespace, f.Feature.Namespace)
+		}
+		byNS[v.Namespace] = v
+	}
+
+	hb := byNS[hummingbirdNamespace]
+	require.Nil(t, hb.CPEs)
+	require.Equal(t, map[string][]string{"curl": {"8.17.0-2.hum1"}}, fixedVersions(hb))
+
+	// Each RHEL 10 stream keeps its own fix; NVIDIA, RHEL 9 and src are dropped.
+	r10 := byNS[rhel10Namespace]
+	require.Equal(t, []string{"cpe:/o:redhat:enterprise_linux:10.2", "cpe:/o:redhat:enterprise_linux_eus:10.0"}, r10.CPEs)
+	require.Equal(t, map[string][]string{"curl": {"8.12.1-1.el10_0.9", "8.12.1-4.el10_2.2"}}, fixedVersions(r10))
+}
+
+func TestMergeKeepsEveryRHEL10StreamFix(t *testing.T) {
+	fix := func(ver, cpe string) common.Vulnerability {
+		return common.Vulnerability{Name: "CVE-2026-0001", Namespace: rhel10Namespace, CPEs: []string{cpe},
+			FixedIn: []common.FeatureVersion{
+				{Feature: common.Feature{Namespace: rhel10Namespace, Name: "curl"}, Version: common.NewVersionUnsafe(ver)},
+			}}
+	}
+	hb := common.Vulnerability{Name: "CVE-2026-0001", Namespace: hummingbirdNamespace, FixedIn: []common.FeatureVersion{
+		{Feature: common.Feature{Namespace: hummingbirdNamespace, Name: "curl"}, Version: common.NewVersionUnsafe("8.17.0-2.hum1")},
+	}}
+
+	merged := mergeVulnerabilities([]common.Vulnerability{
+		fix("8.12.1-4.el10_2.2", "cpe:/o:redhat:enterprise_linux:10.2"),
+		hb,
+		fix("8.12.1-1.el10_0.9", "cpe:/o:redhat:enterprise_linux_eus:10.0"),
+		fix("8.12.1-4.el10_2.2", "cpe:/o:redhat:enterprise_linux:10.3"),
+	})
+	require.Len(t, merged, 2)
+	require.Equal(t, rhel10Namespace, merged[0].Namespace)
+	require.Equal(t, hummingbirdNamespace, merged[1].Namespace)
+	require.Equal(t, []string{
+		"cpe:/o:redhat:enterprise_linux:10.2",
+		"cpe:/o:redhat:enterprise_linux:10.3",
+		"cpe:/o:redhat:enterprise_linux_eus:10.0",
+	}, merged[0].CPEs)
+	require.Equal(t, map[string][]string{"curl": {"8.12.1-1.el10_0.9", "8.12.1-4.el10_2.2"}}, fixedVersions(merged[0]))
+	require.Nil(t, merged[1].CPEs)
+	require.Equal(t, map[string][]string{"curl": {"8.17.0-2.hum1"}}, fixedVersions(merged[1]))
 }
