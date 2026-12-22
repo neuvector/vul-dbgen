@@ -12,6 +12,11 @@ const CVESourceRoot = "vul-source/"
 
 const RHELCpeMapFile = "rhel-cpe.map"
 
+const (
+	RedHatCSAFHummingbirdNamespace = "redhat_csaf:rolling"
+	RedHatCSAFRHEL10Namespace      = "redhat_csaf:rhel10"
+)
+
 type NVDMetadata struct {
 	Description      string `json:"description,omitempty"`
 	Severity         Priority

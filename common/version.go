@@ -25,8 +25,8 @@ var (
 	// MaxVersion is a special package version which is always sorted last
 	MaxVersion = Version{version: "#MAXV#"}
 
-	versionAllowedSymbols  = []rune{'.', '-', '+', '~', ':', '_'}
-	revisionAllowedSymbols = []rune{'.', '+', '~', '_'}
+	versionAllowedSymbols  = []rune{'.', '-', '+', '~', ':', '_', '^'}
+	revisionAllowedSymbols = []rune{'.', '+', '~', '_', '^'}
 )
 
 // NewVersion function parses a string into a Version struct which can be compared
@@ -34,7 +34,8 @@ var (
 // The implementation is based on http://man.he.net/man5/deb-version
 // on https://www.debian.org/doc/debian-policy/ch-controlfields.html#s-f-Version
 //
-// It uses the dpkg-1.17.25's algorithm  (lib/parsehelp.c)
+// It uses the dpkg-1.17.25's algorithm  (lib/parsehelp.c).
+// The parser also preserves RPM caret syntax for callers that use RPM ordering.
 func NewVersion(str string) (Version, error) {
 	var version Version
 

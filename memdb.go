@@ -84,6 +84,7 @@ func splitDb(db *memDB, dbs *dbSpace) bool {
 		return false
 	}
 
+	csafRows := make(map[string]int, 2)
 	for _, v := range db.osVuls {
 		var buf *dbBuffer
 		for i := 0; i < dbMax; i++ {
@@ -99,14 +100,29 @@ func splitDb(db *memDB, dbs *dbSpace) bool {
 		}
 
 		vs := vulToShort(v)
-		b, err := json.Marshal(vs)
-		if err == nil {
+		b, indexErr := json.Marshal(vs)
+		if indexErr == nil {
 			buf.indexBuf.WriteString(fmt.Sprintf("%s\n", b))
 		}
-		b, err = json.Marshal(v)
-		if err == nil {
+		b, fullErr := json.Marshal(v)
+		if fullErr == nil {
 			buf.fullBuf.WriteString(fmt.Sprintf("%s\n", b))
 		}
+		if buf == &dbs.buffers[dbRedhatCSAF] && indexErr == nil && fullErr == nil {
+			csafRows[v.Namespace]++
+		}
+	}
+
+	// Both platforms must survive metadata filtering and serialization.
+	var missing []string
+	for _, ns := range []string{common.RedHatCSAFHummingbirdNamespace, common.RedHatCSAFRHEL10Namespace} {
+		if csafRows[ns] == 0 {
+			missing = append(missing, ns)
+		}
+	}
+	if len(missing) != 0 {
+		log.WithField("namespaces", missing).Error("No publishable Red Hat CSAF records")
+		return false
 	}
 
 	for i := 0; i < dbMax; i++ {
