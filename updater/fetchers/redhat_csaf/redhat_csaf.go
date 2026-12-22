@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	hummingbirdNamespace = "redhat_csaf:rolling"
-	rhel10Namespace      = "redhat_csaf:rhel10"
+	hummingbirdNamespace = common.RedHatCSAFHummingbirdNamespace
+	rhel10Namespace      = common.RedHatCSAFRHEL10Namespace
 	sourceDir            = "redhat_csaf"
 	hummingbirdCPE       = "cpe:/a:redhat:hummingbird"
 	cveURL               = "https://access.redhat.com/security/cve/"

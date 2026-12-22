@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -347,6 +348,22 @@ func TestParseAdvisorySplitsRHEL10AndHummingbird(t *testing.T) {
 	r10 := byNS[rhel10Namespace]
 	require.Equal(t, []string{"cpe:/o:redhat:enterprise_linux:10.2", "cpe:/o:redhat:enterprise_linux_eus:10.0"}, r10.CPEs)
 	require.Equal(t, map[string][]string{"curl": {"8.12.1-1.el10_0.9", "8.12.1-4.el10_2.2"}}, fixedVersions(r10))
+}
+
+func TestFetchFromDirKeepsRHEL10CaretFixes(t *testing.T) {
+	// The only eligible RHEL 10 fixes have a caret, in VERSION or RELEASE.
+	body := strings.NewReplacer(
+		"curl@8.12.1-4.el10_2.2?arch=x86_64", "curl@0.10.0%5E124.git-4.el10_2.2?arch=x86_64",
+		"curl@8.12.1-1.el10_0.9?arch=x86_64", "curl@8.12.1-1.el10_0.9%5Egit1?arch=x86_64",
+	).Replace(rhel10Advisory)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rhsa.json"), []byte(body), 0o644))
+
+	vulns, err := fetchFromDir(dir)
+	require.NoError(t, err)
+	require.Len(t, vulns, 2)
+	require.Equal(t, rhel10Namespace, vulns[0].Namespace)
+	require.Equal(t, map[string][]string{"curl": {"0.10.0^124.git-4.el10_2.2", "8.12.1-1.el10_0.9^git1"}}, fixedVersions(vulns[0]))
 }
 
 func TestMergeKeepsEveryRHEL10StreamFix(t *testing.T) {
