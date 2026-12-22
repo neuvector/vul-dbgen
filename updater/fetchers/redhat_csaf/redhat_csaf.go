@@ -1,6 +1,7 @@
 // Package redhat_csaf parses Red Hat CSAF advisories for Red Hat Hardened
-// Images (Project Hummingbird). The feed is a directory of CSAF v2 JSON files
-// published by the release repo under vul-source/redhat_csaf/.
+// Images (Project Hummingbird) and RHEL 10, which has no OVAL feed. The feed is
+// a directory of CSAF v2 JSON files published by the release repo under
+// vul-source/redhat_csaf/.
 //
 // Reference: https://security.access.redhat.com/data/csaf/v2/advisories/
 package redhat_csaf
@@ -12,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,11 +26,29 @@ import (
 )
 
 const (
-	namespace   = "redhat_csaf:rolling"
-	sourceDir   = "redhat_csaf"
-	platformCPE = "cpe:/a:redhat:hummingbird"
-	cveURL      = "https://access.redhat.com/security/cve/"
+	hummingbirdNamespace = "redhat_csaf:rolling"
+	rhel10Namespace      = "redhat_csaf:rhel10"
+	sourceDir            = "redhat_csaf"
+	hummingbirdCPE       = "cpe:/a:redhat:hummingbird"
+	cveURL               = "https://access.redhat.com/security/cve/"
 )
+
+// rhel10CPE matches RHEL 10 base products in the mainline and extended update
+// streams. Layered products such as enterprise_linux_nvidia or ::fastdatapath
+// ship their own builds and are excluded.
+var rhel10CPE = regexp.MustCompile(`^cpe:/[ao]:redhat:enterprise_linux(_(eus|aus|e4s|e2s|e6s|tus))?:10(\.\d+)?(::(baseos|appstream|crb))?$`)
+
+// productNamespace returns the namespace for a CSAF product CPE, or "" if the
+// product is not covered by this feed.
+func productNamespace(cpe string) string {
+	switch {
+	case strings.HasPrefix(cpe, hummingbirdCPE):
+		return hummingbirdNamespace
+	case rhel10CPE.MatchString(cpe):
+		return rhel10Namespace
+	}
+	return ""
+}
 
 type RedHatCSAFFetcher struct{}
 
@@ -121,7 +142,7 @@ func fetchFromDir(dir string) ([]common.Vulnerability, error) {
 		}
 		vulns, err := parseAdvisory(body)
 		if err != nil {
-			log.WithFields(log.Fields{"file": path, "error": err}).Warn("Failed to parse Hummingbird CSAF advisory")
+			log.WithFields(log.Fields{"file": path, "error": err}).Warn("Failed to parse Red Hat CSAF advisory")
 			return nil
 		}
 		all = append(all, vulns...)
@@ -133,21 +154,24 @@ func fetchFromDir(dir string) ([]common.Vulnerability, error) {
 	return mergeVulnerabilities(all), nil
 }
 
-// parseAdvisory returns one vulnerability per CVE fixed in a Hummingbird binary RPM.
+// parseAdvisory returns one vulnerability per CVE and namespace for CVEs fixed
+// in a Hummingbird or RHEL 10 binary RPM. RHEL 10 vulnerabilities carry the
+// CPEs of the products that ship the fix, so the scanner can match by stream.
 func parseAdvisory(body []byte) ([]common.Vulnerability, error) {
 	var adv csafAdvisory
 	if err := json.Unmarshal(body, &adv); err != nil {
 		return nil, err
 	}
 
-	platforms := make(map[string]struct{})
+	type platform struct{ namespace, cpe string }
+	platforms := make(map[string]platform)
 	purls := make(map[string]string)
 	var walk func([]csafBranch)
 	walk = func(branches []csafBranch) {
 		for _, b := range branches {
 			if p := b.Product; p != nil {
-				if strings.HasPrefix(p.Helper.CPE, platformCPE) {
-					platforms[p.ProductID] = struct{}{}
+				if ns := productNamespace(p.Helper.CPE); ns != "" {
+					platforms[p.ProductID] = platform{namespace: ns, cpe: p.Helper.CPE}
 				}
 				if p.Helper.PURL != "" {
 					purls[p.ProductID] = p.Helper.PURL
@@ -158,14 +182,19 @@ func parseAdvisory(body []byte) ([]common.Vulnerability, error) {
 	}
 	walk(adv.ProductTree.Branches)
 
-	// Map "<platform>:<component>" product IDs to the component purl.
-	components := make(map[string]string)
+	// Map "<platform>:<component>" product IDs to the component purl and platform.
+	type component struct {
+		purl string
+		platform
+	}
+	components := make(map[string]component)
 	for _, r := range adv.ProductTree.Relationships {
-		if _, ok := platforms[r.RelatesTo]; !ok {
+		pl, ok := platforms[r.RelatesTo]
+		if !ok {
 			continue
 		}
 		if purl, ok := purls[r.ProductReference]; ok {
-			components[r.FullProductName.ProductID] = purl
+			components[r.FullProductName.ProductID] = component{purl: purl, platform: pl}
 		}
 	}
 
@@ -174,62 +203,66 @@ func parseAdvisory(body []byte) ([]common.Vulnerability, error) {
 		if !strings.HasPrefix(av.CVE, "CVE-") {
 			continue
 		}
+		byNS := make(map[string]*common.Vulnerability)
 		seen := make(map[string]struct{})
-		var fixedIn []common.FeatureVersion
 		for _, id := range av.ProductStatus.Fixed {
-			purl, ok := components[id]
+			c, ok := components[id]
 			if !ok {
 				continue
 			}
-			name, version, ok := parseBinaryRPMPurl(purl)
+			name, version, ok := parseBinaryRPMPurl(c.purl)
 			if !ok {
-				continue
-			}
-			if _, ok := seen[name+"@"+version]; ok {
 				continue
 			}
 			ver, err := common.NewVersion(version)
 			if err != nil {
-				log.WithFields(log.Fields{"cve": av.CVE, "purl": purl, "error": err}).Warn("Failed to parse Hummingbird fixed version")
+				log.WithFields(log.Fields{"cve": av.CVE, "purl": c.purl, "error": err}).Warn("Failed to parse Red Hat CSAF fixed version")
 				continue
 			}
-			seen[name+"@"+version] = struct{}{}
-			fixedIn = append(fixedIn, common.FeatureVersion{
-				Feature: common.Feature{Namespace: namespace, Name: name},
+			v, ok := byNS[c.namespace]
+			if !ok {
+				v = &common.Vulnerability{Name: av.CVE, Namespace: c.namespace}
+				byNS[c.namespace] = v
+			}
+			if c.namespace == rhel10Namespace && !slices.Contains(v.CPEs, c.cpe) {
+				v.CPEs = append(v.CPEs, c.cpe)
+			}
+			key := c.namespace + ":" + name + "@" + version
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			v.FixedIn = append(v.FixedIn, common.FeatureVersion{
+				Feature: common.Feature{Namespace: c.namespace, Name: name},
 				Version: ver,
 			})
 		}
-		if len(fixedIn) == 0 {
-			continue
-		}
 
-		v := common.Vulnerability{
-			Name:        av.CVE,
-			Namespace:   namespace,
-			Link:        cveURL + av.CVE,
-			IssuedDate:  av.ReleaseDate,
-			LastModDate: adv.Document.Tracking.CurrentReleaseDate,
-			FixedIn:     fixedIn,
-		}
-		for _, n := range av.Notes {
-			if n.Category == "description" {
-				v.Description = n.Text
-				break
+		for _, v := range byNS {
+			v.Link = cveURL + av.CVE
+			v.IssuedDate = av.ReleaseDate
+			v.LastModDate = adv.Document.Tracking.CurrentReleaseDate
+			sort.Strings(v.CPEs)
+			for _, n := range av.Notes {
+				if n.Category == "description" {
+					v.Description = n.Text
+					break
+				}
 			}
-		}
-		for _, t := range av.Threats {
-			if t.Category == "impact" {
-				v.FeedRating = t.Details
-				v.Severity = severity(t.Details)
-				break
+			for _, t := range av.Threats {
+				if t.Category == "impact" {
+					v.FeedRating = t.Details
+					v.Severity = severity(t.Details)
+					break
+				}
 			}
-		}
-		for _, s := range av.Scores {
-			if s.CVSSv3 != nil && s.CVSSv3.BaseScore > v.CVSSv3.Score {
-				v.CVSSv3 = common.CVSS{Score: s.CVSSv3.BaseScore, Vectors: s.CVSSv3.VectorString}
+			for _, s := range av.Scores {
+				if s.CVSSv3 != nil && s.CVSSv3.BaseScore > v.CVSSv3.Score {
+					v.CVSSv3 = common.CVSS{Score: s.CVSSv3.BaseScore, Vectors: s.CVSSv3.VectorString}
+				}
 			}
+			vulns = append(vulns, *v)
 		}
-		vulns = append(vulns, v)
 	}
 	return vulns, nil
 }
@@ -268,18 +301,22 @@ func parseBinaryRPMPurl(purl string) (string, string, bool) {
 	return name, version, true
 }
 
-// mergeVulnerabilities collapses the same CVE across advisories. Hummingbird
-// is a rolling release, so the earliest fixed version of a package is the fix.
+// mergeVulnerabilities collapses the same CVE and namespace across advisories.
+// Hummingbird is a rolling release, so the earliest fixed version of a package
+// is the fix. RHEL 10 streams (10.N mainline, EUS, ...) ship separate builds, so
+// every distinct fix is kept together with the union of the stream CPEs.
 func mergeVulnerabilities(vulns []common.Vulnerability) []common.Vulnerability {
-	byCVE := make(map[string]*common.Vulnerability)
+	byKey := make(map[string]*common.Vulnerability)
 	fixes := make(map[string]map[string]common.FeatureVersion)
 	for _, v := range vulns {
-		m, ok := byCVE[v.Name]
+		key := v.Namespace + ":" + v.Name
+		m, ok := byKey[key]
 		if !ok {
 			cp := v
 			cp.FixedIn = nil
-			byCVE[v.Name] = &cp
-			fixes[v.Name] = make(map[string]common.FeatureVersion)
+			cp.CPEs = nil
+			byKey[key] = &cp
+			fixes[key] = make(map[string]common.FeatureVersion)
 			m = &cp
 		} else {
 			if v.Severity.Compare(m.Severity) > 0 {
@@ -298,22 +335,41 @@ func mergeVulnerabilities(vulns []common.Vulnerability) []common.Vulnerability {
 				m.LastModDate = v.LastModDate
 			}
 		}
+		for _, c := range v.CPEs {
+			if !slices.Contains(m.CPEs, c) {
+				m.CPEs = append(m.CPEs, c)
+			}
+		}
 		for _, fv := range v.FixedIn {
-			if cur, ok := fixes[v.Name][fv.Feature.Name]; !ok || compareRPMVersion(fv.Version.String(), cur.Version.String()) < 0 {
-				fixes[v.Name][fv.Feature.Name] = fv
+			if v.Namespace != hummingbirdNamespace {
+				fixes[key][fv.Feature.Name+"@"+fv.Version.String()] = fv
+			} else if cur, ok := fixes[key][fv.Feature.Name]; !ok || compareRPMVersion(fv.Version.String(), cur.Version.String()) < 0 {
+				fixes[key][fv.Feature.Name] = fv
 			}
 		}
 	}
 
-	out := make([]common.Vulnerability, 0, len(byCVE))
-	for name, v := range byCVE {
-		for _, fv := range fixes[name] {
+	out := make([]common.Vulnerability, 0, len(byKey))
+	for key, v := range byKey {
+		for _, fv := range fixes[key] {
 			v.FixedIn = append(v.FixedIn, fv)
 		}
-		sort.Slice(v.FixedIn, func(i, j int) bool { return v.FixedIn[i].Feature.Name < v.FixedIn[j].Feature.Name })
+		sort.Slice(v.FixedIn, func(i, j int) bool {
+			a, b := v.FixedIn[i], v.FixedIn[j]
+			if a.Feature.Name != b.Feature.Name {
+				return a.Feature.Name < b.Feature.Name
+			}
+			return compareRPMVersion(a.Version.String(), b.Version.String()) < 0
+		})
+		sort.Strings(v.CPEs)
 		out = append(out, *v)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Namespace < out[j].Namespace
+	})
 	return out
 }
 
